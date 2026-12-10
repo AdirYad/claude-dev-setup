@@ -96,6 +96,98 @@ jobs:
           }
           exit $LASTEXITCODE
 
+  # Re-run must UPGRADE: put old versions of everything on a clean VM, run the
+  # one-liner once, then every component must have moved AND be the newest.
+  upgrade-windows:
+    name: upgrade (windows)
+    runs-on: windows-latest
+    steps:
+      - name: Install old versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $w = '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'
+          # The runner ships its own Git/Node: remove them so the old ones land.
+          winget uninstall --id Git.Git @w
+          winget uninstall --id OpenJS.NodeJS.LTS @w
+          winget uninstall --name Node.js --silent --disable-interactivity
+          winget install --id Git.Git --version 2.55.0.5 @w
+          winget install --id OpenJS.NodeJS.LTS --version 26.13.0 @w
+          winget install --id Google.AntigravityIDE --version 2.7.0 @w
+          & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.300
+          $cli = Get-ChildItem "$env:LOCALAPPDATA\Programs\Antigravity*\bin\antigravity*.cmd" | Select-Object -First 1 -Expand FullName
+          & $cli --install-extension anthropic.claude-code@2.1.325 --force
+          & $cli --install-extension adiryad.claude-rtl-code@1.0.9 --force
+      - name: Run the one-liner, then check every version went up to the newest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Get-State {
+            $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine'); $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $env:Path = "$machine;$user"
+            $cli = Get-ChildItem "$env:LOCALAPPDATA\Programs\Antigravity*\bin\antigravity*.cmd" | Select-Object -First 1 -Expand FullName
+            $ext = (& $cli --list-extensions --show-versions 2>$null) -join ' '
+            [ordered]@{
+              git    = ((& git --version) -replace '^git version ', '')
+              node   = (& node --version)
+              ag     = (@(& $cli --version 2>$null)[0])
+              claude = ((& "$env:USERPROFILE\.local\bin\claude.exe" --version) -split ' ')[0]
+              code   = ([regex]::Match($ext, 'anthropic\.claude-code@(\S+)')).Groups[1].Value
+              rtl    = ([regex]::Match($ext, 'adiryad\.claude-rtl-code@(\S+)')).Groups[1].Value
+            }
+          }
+          $before = Get-State
+          $out = & { irm 'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/install.ps1' | iex } *>&1 | Out-String
+          Write-Host $out
+          $after = Get-State
+          $latest = [ordered]@{
+            claude = (irm https://downloads.claude.ai/claude-code-releases/latest).Trim()
+            code   = (irm https://open-vsx.org/api/Anthropic/claude-code).version
+            rtl    = (irm https://open-vsx.org/api/AdirYad/claude-rtl-code).version
+          }
+          $pending = winget list --upgrade-available --accept-source-agreements --disable-interactivity | Select-String 'Git\.Git|OpenJS\.NodeJS\.LTS|Google\.AntigravityIDE'
+          $bad = @()
+          foreach ($k in $before.Keys) {
+            Write-Host "::notice title=$k::$($before[$k]) -> $($after[$k])$(if ($latest[$k]) { " (newest $($latest[$k]))" })"
+            if (-not $after[$k] -or $after[$k] -eq $before[$k]) { $bad += "$k did not change" }
+            if ($latest[$k] -and $after[$k] -ne $latest[$k]) { $bad += "$k is $($after[$k]), newest is $($latest[$k])" }
+          }
+          if ($pending) { $bad += "winget still has upgrades: $($pending -join ' ; ')" }
+          if ($out -match 'A step failed') { $bad += 'a step failed' }
+          if ($bad) { Write-Host "::error title=upgrade::$($bad -join ' | ')"; exit 1 }
+
+  upgrade-linux:
+    name: upgrade (ubuntu container)
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - name: Install old versions
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends curl ca-certificates >/dev/null
+          old_git="$(apt-cache madison git | awk '{print $3}' | tail -1)"
+          apt-get install -y --no-install-recommends --allow-downgrades "git=$old_git" >/dev/null
+          curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - >/dev/null
+          old_node="$(apt-cache madison nodejs | grep nodesource | awk '{print $3}' | sed -n 2p)"
+          apt-get install -y --allow-downgrades "nodejs=$old_node" >/dev/null
+          curl -fsSL https://claude.ai/install.sh | bash -s 2.1.300
+      - name: Run install.sh, then check every version went up to the newest
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          state() { printf '%s|%s|%s' "$(dpkg-query -W -f '${Version}' git)" "$(dpkg-query -W -f '${Version}' nodejs)" "$(claude --version | awk '{print $1}')"; }
+          before="$(state)"
+          curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/scripts/install.sh" | bash
+          after="$(state)"
+          newest="$(apt-cache policy git | awk '/Candidate/{print $2}')|$(apt-cache policy nodejs | awk '/Candidate/{print $2}')|$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)"
+          echo "::notice title=git|node|claude::$before -> $after (newest $newest)"
+          bad=0
+          for i in 1 2 3; do
+            b="$(echo "$before" | cut -d'|' -f$i)"; a="$(echo "$after" | cut -d'|' -f$i)"; n="$(echo "$newest" | cut -d'|' -f$i)"
+            if [ "$a" = "$b" ] || [ "$a" != "$n" ]; then echo "::error title=upgrade::field $i: $b -> $a, newest $n"; bad=1; fi
+          done
+          exit "$bad"
+
   # Real install on clean macOS runners, the one-liner users paste, twice. The
   # "hostile" leg hides Homebrew and blocks claude.ai (DMG + npm fallbacks).
   real-install-macos:
