@@ -6,8 +6,8 @@
 # Code extensions for Antigravity, and the Claude Code CLI.
 #
 # Re-running is safe: anything already installed is upgraded in place when an
-# immediate upgrade is available (brew upgrade / claude update), otherwise it is
-# left alone. PATH is always fixed so the tools work in a fresh terminal.
+# upgrade is available (brew / apt / dnf upgrade, claude update, extensions
+# --force), otherwise it is left alone. PATH is always fixed so the tools work in a fresh terminal.
 #
 #   curl -fsSL https://raw.githubusercontent.com/AdirYad/claude-dev-setup/main/scripts/install.sh | bash
 #
@@ -22,7 +22,7 @@ export DEBIAN_FRONTEND=noninteractive
 # --------------------------------------------------------------------------
 EXT_CLAUDE_CODE="Anthropic.claude-code"
 EXT_CLAUDE_RTL="AdirYad.claude-rtl-code"
-RTL_VSIX_VERSION="1.0.9"
+RTL_VSIX_VERSION="1.0.11"
 RTL_VSIX_URL="https://open-vsx.org/api/AdirYad/claude-rtl-code/${RTL_VSIX_VERSION}/file/AdirYad.claude-rtl-code-${RTL_VSIX_VERSION}.vsix"
 CLAUDE_BIN_DIR="$HOME/.local/bin"
 
@@ -206,6 +206,21 @@ pkg_install() {
     esac
 }
 
+# Upgrade one package only if it is installed and the distro has a newer one.
+# ponytail: pacman skipped on purpose - single-package upgrades are a partial
+# upgrade, which Arch does not support; Arch users run `pacman -Syu` themselves.
+pkg_upgrade() {
+    local pkg="$1"
+    case "$PKG" in
+        apt-get) as_root apt-get update -qq || true; as_root apt-get install -y --only-upgrade "$pkg" ;;
+        dnf) as_root dnf upgrade -y "$pkg" ;;
+        yum) as_root yum update -y "$pkg" ;;
+        zypper) as_root zypper update -y "$pkg" ;;
+        apk) as_root apk upgrade "$pkg" ;;
+        *) return 0 ;;
+    esac
+}
+
 # --------------------------------------------------------------------------
 # git
 # --------------------------------------------------------------------------
@@ -222,26 +237,34 @@ install_git_mac_clt() {
 
 install_git() {
     if [ "$OS" = mac ]; then
-        git_callable && return 0
+        if git_callable; then
+            # Apple's git updates with macOS itself; only brew's git is ours to upgrade.
+            has_command brew && brew list git >/dev/null 2>&1 && run_quiet "Checking Git" brew upgrade git
+            return 0
+        fi
         if has_command brew; then run_quiet "Installing Git" brew install git; return 0; fi
         note 'A macOS window will open. Click "Install" to add Apple developer tools (these include Git).'
         run_quiet "Installing Git (Apple developer tools)" install_git_mac_clt
         return 0
     fi
     # Linux
-    has_command git && return 0
+    if has_command git; then run_quiet "Checking Git" pkg_upgrade git; return 0; fi
     run_quiet "Installing Git" pkg_install git
 }
 
 # --------------------------------------------------------------------------
 # Node.js LTS
 # --------------------------------------------------------------------------
-install_node_mac_pkg() {
-    local ver arch pkg
-    ver="$(curl -fsSL https://nodejs.org/dist/index.json \
+latest_node_lts() {
+    curl -fsSL https://nodejs.org/dist/index.json \
         | tr -d ' ' | tr '{' '\n' \
         | grep '"lts":"' | grep -v '"lts":false' \
-        | head -1 | sed -E 's/.*"version":"(v[0-9.]+)".*/\1/')"
+        | head -1 | sed -E 's/.*"version":"(v[0-9.]+)".*/\1/'
+}
+
+install_node_mac_pkg() {
+    local ver arch pkg
+    ver="$(latest_node_lts)"
     [ -z "$ver" ] && return 1
     pkg="$(mktemp -d)/node-${ver}.pkg"
     arch="$(uname -m)"; : "$arch"
@@ -259,7 +282,16 @@ install_node_nodesource() {
 
 install_node() {
     if has_command node; then
-        [ "$OS" = mac ] && has_command brew && run_quiet "Checking Node.js" brew upgrade node
+        if [ "$OS" = linux ]; then run_quiet "Checking Node.js" pkg_upgrade nodejs
+        elif has_command brew && brew list node >/dev/null 2>&1; then run_quiet "Checking Node.js" brew upgrade node
+        # Node's own .pkg lives in /usr/local/bin; re-run it when a newer LTS is out.
+        # Anything else (nvm, fnm, volta) is the user's to manage.
+        elif [ "$(command -v node)" = /usr/local/bin/node ] && ! $DRY_RUN; then
+            local latest; latest="$(latest_node_lts 2>/dev/null || true)"
+            if [ -n "$latest" ] && [ "$latest" != "$(node --version 2>/dev/null)" ]; then
+                run_quiet "Updating Node.js" install_node_mac_pkg
+            fi
+        fi
         return 0
     fi
     if [ "$OS" = mac ]; then
@@ -365,11 +397,16 @@ ext_is_installed() {
     antigravity_extensions "$cli" | grep -qx "$id_lc"
 }
 
+# Always run: "--install-extension <id> --force" updates an installed extension
+# to the newest version and is a no-op ("already installed") when it is current.
 install_one_extension() {
-    local ext_id="$1" cli="$2" vsix_url="$3" existing="$4" id_lc
+    local ext_id="$1" cli="$2" vsix_url="$3" id_lc out
     id_lc="$(printf '%s' "$ext_id" | tr '[:upper:]' '[:lower:]')"
-    printf '%s\n' "$existing" | grep -qx "$id_lc" && return 0
-    "$cli" --install-extension "$ext_id" --force >/dev/null 2>&1 || true
+    # Judge by the text, not the exit code (the CLI can fail on an analytics
+    # warning after installing). "already installed" must count too, or the
+    # pinned VSIX below would downgrade a newer copy.
+    out="$("$cli" --install-extension "$ext_id" --force 2>&1 || true)"
+    printf '%s' "$out" | grep -qiE 'successfully installed|already installed' && return 0
     ext_is_installed "$cli" "$id_lc" && return 0
     if [ -n "$vsix_url" ]; then
         local vsix; vsix="$(mktemp -d)/ext.vsix"
@@ -380,10 +417,9 @@ install_one_extension() {
 }
 
 setup_extensions() {
-    local cli="$1" existing
-    existing="$(antigravity_extensions "$cli")"
-    install_one_extension "$EXT_CLAUDE_CODE" "$cli" "" "$existing"
-    install_one_extension "$EXT_CLAUDE_RTL" "$cli" "$RTL_VSIX_URL" "$existing"
+    local cli="$1"
+    install_one_extension "$EXT_CLAUDE_CODE" "$cli" ""
+    install_one_extension "$EXT_CLAUDE_RTL" "$cli" "$RTL_VSIX_URL"
 }
 
 install_extensions() {
@@ -391,7 +427,7 @@ install_extensions() {
     local cli
     cli="$(find_antigravity_cli 2>/dev/null || true)"
     [ -z "$cli" ] && return 0
-    run_quiet "Setting up editor extensions" setup_extensions "$cli"
+    run_quiet "Adding or updating editor extensions" setup_extensions "$cli"
 }
 
 # --------------------------------------------------------------------------
@@ -401,7 +437,8 @@ claude_install_cmd() { curl -fsSL https://claude.ai/install.sh | bash; }
 
 install_claude_cli() {
     if has_command claude || [ -x "$CLAUDE_BIN_DIR/claude" ]; then
-        run_quiet "Checking Claude" claude update
+        # Full path: ~/.local/bin may not be on PATH yet in this shell.
+        run_quiet "Checking Claude" "$(command -v claude || echo "$CLAUDE_BIN_DIR/claude")" update
         persist_path "$CLAUDE_BIN_DIR"
         return 0
     fi

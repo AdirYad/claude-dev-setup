@@ -43,7 +43,7 @@ That is the whole thing. You will see a checklist of green checks when it is don
 
 ## Good to know
 
-- **Safe to re-run.** Each component is checked first. Missing ones are installed, ones that have an easy upgrade are upgraded, the rest are left alone.
+- **Safe to re-run, and re-running updates.** Each component is checked first. Missing ones are installed, installed ones (Git, Node.js, Antigravity, both editor extensions, the Claude command) are upgraded when a newer version is out, the rest are left alone.
 - **Your terminal just works.** Every tool is added to your PATH (permanently and for the current session), so `claude`, `node`, and `git` work in a fresh terminal. On Windows the PowerShell execution policy is relaxed for your user only if it was blocking scripts.
 - **Antigravity sign in.** Antigravity needs a Google account. You sign in once the first time you open it. If you have never opened it, the two extensions are skipped, so open it once and run the command again.
 - **No Homebrew is installed for you.** On macOS, Homebrew is used only if you already have it. Otherwise the official downloads from nodejs.org and Google are used.

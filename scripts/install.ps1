@@ -7,8 +7,8 @@
     Code extensions for Antigravity, and the Claude Code CLI.
 
     Re-running is safe: anything already installed is upgraded in place when an
-    immediate upgrade is available (winget upgrade / claude update), otherwise
-    it is left alone. Extensions already present are skipped. PATH and the
+    upgrade is available (winget upgrade / claude update / --install-extension
+    --force), otherwise it is left alone. PATH and the
     PowerShell ExecutionPolicy are always fixed so the tools work in a fresh
     terminal.
 
@@ -39,7 +39,7 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -Scope Global -Er
 # ----------------------------------------------------------------------------
 $script:ExtClaudeCode  = 'Anthropic.claude-code'
 $script:ExtClaudeRtl   = 'AdirYad.claude-rtl-code'
-$script:RtlVsixVersion = '1.0.9'
+$script:RtlVsixVersion = '1.0.11'
 $script:RtlVsixUrl     = "https://open-vsx.org/api/AdirYad/claude-rtl-code/$($script:RtlVsixVersion)/file/AdirYad.claude-rtl-code-$($script:RtlVsixVersion).vsix"
 $script:ClaudeBinDir   = Join-Path $env:USERPROFILE '.local\bin'
 # Known-good "Antigravity IDE" build, used only when winget is missing or fails
@@ -287,11 +287,13 @@ function Get-AntigravityExtensions {
     return @($r.StdOut -split "`r?`n" | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 }
 
+# Always run: "--install-extension <id> --force" updates an installed extension
+# to the newest version and is a no-op ("already installed") when it is current.
 function Install-AntigravityExtension {
-    param([string] $ExtId, [string] $Cli, [string] $VsixUrl, [string[]] $Existing, [string] $Label)
-    if ($Existing -contains $ExtId.ToLower()) { return }
+    param([string] $ExtId, [string] $Cli, [string] $VsixUrl, [string] $Label)
     $r = Invoke-Capture -Label $Label -FilePath $Cli -Arguments @('--install-extension', $ExtId, '--force')
-    if (($r.StdOut + $r.StdErr) -match 'successfully installed' -or
+    # "already installed" must count too, or the pinned VSIX below would downgrade it.
+    if (($r.StdOut + $r.StdErr) -match 'successfully installed|already installed' -or
         (Get-AntigravityExtensions -Cli $Cli) -contains $ExtId.ToLower()) { return }
     if ($VsixUrl) {
         try {
@@ -307,9 +309,8 @@ function Install-Extensions {
     if ($DryRun) { return }
     $cli = Find-AntigravityCli
     if (-not $cli) { return }
-    $existing = Get-AntigravityExtensions -Cli $cli -Label 'Setting up editor extensions'
-    Install-AntigravityExtension -ExtId $script:ExtClaudeCode -Cli $cli -VsixUrl $null -Existing $existing -Label 'Adding Claude to the editor'
-    Install-AntigravityExtension -ExtId $script:ExtClaudeRtl -Cli $cli -VsixUrl $script:RtlVsixUrl -Existing $existing -Label 'Adding Hebrew/Arabic support'
+    Install-AntigravityExtension -ExtId $script:ExtClaudeCode -Cli $cli -VsixUrl $null -Label 'Adding or updating Claude in the editor'
+    Install-AntigravityExtension -ExtId $script:ExtClaudeRtl -Cli $cli -VsixUrl $script:RtlVsixUrl -Label 'Adding or updating Hebrew/Arabic support'
 }
 
 # claude.exe (native) or claude.cmd (npm). Never claude.ps1: Start-Process
