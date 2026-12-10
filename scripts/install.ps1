@@ -402,7 +402,14 @@ if ($cli) { & $cli --list-extensions --show-versions 2>$null }
 
     $gitVer    = ($gitRaw -replace '^git version ', '')
     $claudeVer = (($claudeRaw -split '\s+') | Select-Object -First 1)
-    $agVer     = (($agRaw -split '\s+') | Select-Object -First 1)
+    # "--version" prints the VS Code engine (1.107.0); the product version
+    # (2.10.0) is ideVersion in product.json, next to the bin folder.
+    $agVer = ''
+    if ($cli) {
+        try { $agVer = (Get-Content (Join-Path (Split-Path (Split-Path $cli)) 'resources\app\product.json') -Raw | ConvertFrom-Json).ideVersion }
+        catch { Write-Verbose 'no product.json' }
+    }
+    if (-not $agVer) { $agVer = (($agRaw -split '\s+') | Select-Object -First 1) }
     $codeVer   = ([regex]::Match($extLower, 'anthropic\.claude-code@(\S+)')).Groups[1].Value
     $rtlVer    = ([regex]::Match($extLower, 'adiryad\.claude-rtl-code@(\S+)')).Groups[1].Value
 

@@ -489,7 +489,14 @@ show_results() {
     git_v="$(sed -n 's/^GIT=//p' "$vfile" | sed 's/^git version //')"
     node_v="$(sed -n 's/^NODE=//p' "$vfile")"
     claude_v="$(sed -n 's/^CLAUDE=//p' "$vfile" | awk '{print $1}')"
-    ag_v="$(sed -n 's/^AG=//p' "$vfile" | awk '{print $1}')"
+    # "--version" prints the VS Code engine (1.107.0); the product version
+    # (2.10.0) is ideVersion in product.json (mac: app/, linux: resources/app/).
+    ag_v=""
+    if [ -n "$cli" ]; then
+        local d; d="$(dirname "$(dirname "$(readlink -f "$cli" 2>/dev/null || echo "$cli")")")"
+        ag_v="$(cat "$d/product.json" "$d/resources/app/product.json" 2>/dev/null | grep -o '"ideVersion": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')" || true
+    fi
+    [ -z "$ag_v" ] && ag_v="$(sed -n 's/^AG=//p' "$vfile" | awk '{print $1}')"
     code_v="$(grep -iE 'anthropic\.claude-code@' "$vfile" | head -1 | sed 's/.*@//')" || true
     rtl_v="$(grep -iE 'adiryad\.claude-rtl-code@' "$vfile" | head -1 | sed 's/.*@//')" || true
     rm -f "$vfile"

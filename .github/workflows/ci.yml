@@ -130,7 +130,7 @@ jobs:
             [ordered]@{
               git    = ((& git --version) -replace '^git version ', '')
               node   = (& node --version)
-              ag     = (@(& $cli --version 2>$null)[0])
+              ag     = (Get-Content (Join-Path (Split-Path (Split-Path $cli)) 'resources\app\product.json') -Raw | ConvertFrom-Json).ideVersion
               claude = ((& "$env:USERPROFILE\.local\bin\claude.exe" --version) -split ' ')[0]
               code   = ([regex]::Match($ext, 'anthropic\.claude-code@(\S+)')).Groups[1].Value
               rtl    = ([regex]::Match($ext, 'adiryad\.claude-rtl-code@(\S+)')).Groups[1].Value
