@@ -108,16 +108,25 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $w = '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'
           # The runner ships its own Git/Node: remove them so the old ones land.
+          # The image's Git is not a winget install, so `winget uninstall` misses it and
+          # `winget install --version` then refuses to downgrade: run Git's own uninstaller.
           winget uninstall --id Git.Git @w
+          Get-ChildItem "$env:ProgramFiles\Git\unins*.exe" -ErrorAction SilentlyContinue |
+            ForEach-Object { Start-Process $_.FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait }
           winget uninstall --id OpenJS.NodeJS.LTS @w
           winget uninstall --name Node.js --silent --disable-interactivity
-          winget install --id Git.Git --version 2.55.0.5 @w
+          winget install --id Git.Git --version 2.55.0.5 --force @w
           winget install --id OpenJS.NodeJS.LTS --version 26.13.0 @w
           winget install --id Google.AntigravityIDE --version 2.7.0 @w
           & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.300
           $cli = Get-ChildItem "$env:LOCALAPPDATA\Programs\Antigravity*\bin\antigravity*.cmd" | Select-Object -First 1 -Expand FullName
           & $cli --install-extension anthropic.claude-code@2.1.325 --force
           & $cli --install-extension adiryad.claude-rtl-code@1.0.9 --force
+          # Fail here, not later as a misleading "did not change", if an old version did not land.
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $git = (& git --version) -replace '^git version ', ''; $node = & node --version
+          Write-Host "old: git $git, node $node"
+          if ($git -notlike '2.55.0*' -or $node -ne 'v26.13.0') { Write-Host "::error title=setup::old versions did not land (git $git, node $node)"; exit 1 }
       - name: Run the one-liner, then check every version went up to the newest
         shell: pwsh
         run: |
